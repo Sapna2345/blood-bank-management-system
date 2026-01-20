@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Request Blood</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #f8f9fa; }
+        .form-container { margin-top:50px; padding:30px; background:white; border-radius:8px; box-shadow:0 4px 8px rgba(0,0,0,0.1); }
+    </style>
+</head>
+<body>
+<nav class="navbar navbar-expand-lg navbar-dark bg-danger">
+    <div class="container">
+        <a class="navbar-brand" href="index.html">Blood Bank</a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarNav">
+            <ul class="navbar-nav ms-auto">
+                <li class="nav-item"><a class="nav-link" href="index.html">Home</a></li>
+                <li class="nav-item"><a class="nav-link" href="donor_registration.html">Register</a></li>
+                <li class="nav-item"><a class="nav-link active" href="request_blood.html">Request Blood</a></li>
+                <li class="nav-item"><a class="nav-link" href="contact.html">Contact</a></li>
+            </ul>
+        </div>
+    </div>
+</nav>
+
+<div class="container">
+    <div class="row justify-content-center">
+        <div class="col-md-8">
+            <div class="form-container">
+                <h2 class="text-center text-danger mb-4">Request Blood</h2>
+                <form id="requestForm">
+                    <div class="mb-3">
+                        <label for="patientName" class="form-label">Patient's Full Name</label>
+                        <input id="patientName" class="form-control" required placeholder="Enter the patient's name">
+                    </div>
+                    <div class="mb-3">
+                        <label for="hospitalName" class="form-label">Hospital Name</label>
+                        <input id="hospitalName" class="form-control" required placeholder="Enter the hospital name">
+                    </div>
+                    <div class="mb-3">
+                        <label for="hospitalAddress" class="form-label">Hospital Address</label>
+                        <textarea id="hospitalAddress" class="form-control" rows="3" required placeholder="Enter the hospital address"></textarea>
+                    </div>
+                    <div class="mb-3">
+                        <label for="contactNumber" class="form-label">Contact Number</label>
+                        <input id="contactNumber" type="tel" class="form-control" required placeholder="Enter your contact number">
+                    </div>
+                    <div class="mb-3">
+                        <label for="bloodGroup" class="form-label">Required Blood Group</label>
+                        <select id="bloodGroup" class="form-select" required>
+                            <option selected disabled>Choose the required blood group</option>
+                            <option value="A+">A+</option><option value="A-">A-</option><option value="B+">B+</option><option value="B-">B-</option>
+                            <option value="O+">O+</option><option value="O-">O-</option><option value="AB+">AB+</option><option value="AB-">AB-</option>
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="urgencyLevel" class="form-label">Urgency Level</label>
+                        <select id="urgencyLevel" class="form-select" required>
+                            <option selected disabled>Choose urgency level</option>
+                            <option value="Low">Low</option><option value="Medium">Medium</option><option value="High">High</option><option value="Critical">Critical</option>
+                        </select>
+                    </div>
+
+                    <div id="matchesContainer" class="mt-4" style="display:none;">
+                        <h4 class="text-danger">Matching Donors</h4>
+                        <div id="matchesList"></div>
+                    </div>
+
+                    <div class="d-grid"><button type="submit" class="btn btn-danger btn-lg">Submit Request</button></div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+
+<footer class="bg-dark text-white text-center py-3 mt-5">
+    <p>&copy; 2025 Blood Bank System. All rights reserved.</p>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
+<script>
+    /*
+      Key changes:
+      - lastSavedRequestId: holds the saved request id (if server returned id) so notifications use valid requestId.
+      - sendNotification defined first so listeners can call it safely.
+      - renderMatches creates donor entries with data-request-id (from param or lastSavedRequestId).
+      - attachDonorListeners checks requestId and prevents sending if null.
+    */
+
+    let lastSavedRequestId = null;
+
+    /* sendNotification available on window so other code can call it */
+    window.sendNotification = async function(requestId, donorId, method='Phone', note='') {
+      // prefer provided requestId, fallback to lastSavedRequestId
+      const reqIdToSend = requestId || lastSavedRequestId || null;
+      if (!reqIdToSend) {
+        throw new Error('No saved request id (submit the request first)');
+      }
+
+      const payload = { requestId: reqIdToSend, donorId, method, note };
+      console.log('[notif] payload ->', payload);
+
+      const resp = await fetch('/api/notifications', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(payload)
+      });
+
+      if (!resp.ok) {
+        const txt = await resp.text().catch(()=>resp.status);
+        throw new Error('Server error ' + resp.status + ': ' + txt);
+      }
+      return resp.json().catch(()=>({success:true}));
+    };
+
+    /* small helper to escape html before inserting text */
+    function escapeHtml(str){
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replaceAll('&','&amp;')
+        .replaceAll('<','&lt;')
+        .replaceAll('>','&gt;')
+        .replaceAll('"','&quot;')
+        .replaceAll("'",'&#39;');
+    }
+
+    /* attach handlers to .donor-entry elements (call + notify) */
+    function attachDonorListeners(){
+      document.querySelectorAll('.donor-entry').forEach(entry => {
+        const donorId = parseInt(entry.dataset.donorId, 10) || null;
+        const requestId = parseInt(entry.dataset.requestId, 10) || null;
+
+        const callBtn = entry.querySelector('.btn-call');
+        const notifyBtn = entry.querySelector('.btn-notify');
+
+        if (callBtn) {
+          callBtn.onclick = null;
+          callBtn.addEventListener('click', async (ev) => {
+            ev.preventDefault();
+            callBtn.disabled = true;
+            try {
+              // if no requestId available, inform user
+              const idToUse = requestId || lastSavedRequestId;
+              if (!idToUse) {
+                alert('Cannot send notification: request not saved yet. Please submit the request first.');
+                return;
+              }
+              await window.sendNotification(idToUse, donorId, 'Phone', 'Call clicked (simulate)');
+              alert('Call notification sent (simulated).');
+            } catch (err) {
+              console.error('Send call failed', err);
+              alert('Failed to send call notification: ' + (err.message || err));
+            } finally {
+              callBtn.disabled = false;
+            }
+          });
+        }
+
+        if (notifyBtn) {
+          notifyBtn.onclick = null;
+          notifyBtn.addEventListener('click', async (ev) => {
+            ev.preventDefault();
+            notifyBtn.disabled = true;
+            try {
+              const idToUse = requestId || lastSavedRequestId;
+              if (!idToUse) {
+                alert('Cannot send notification: request not saved yet. Please submit the request first.');
+                return;
+              }
+              await window.sendNotification(idToUse, donorId, 'SMS', 'Notify clicked');
+              alert('Notify sent successfully.');
+            } catch (err) {
+              console.error('Send notify failed', err);
+              alert('Failed to send notify: ' + (err.message || err));
+            } finally {
+              notifyBtn.disabled = false;
+            }
+          });
+        }
+      });
+    }
+
+    /* render matches into UI. requestId optional but preferred (saved request id) */
+    function renderMatches(matches = [], requestId = null) {
+      const wrapper = document.getElementById('matchesContainer');
+      const list = document.getElementById('matchesList');
+      if (!list || !wrapper) {
+        console.error('Missing matches elements');
+        return;
+      }
+
+      list.innerHTML = '';
+      if (!matches || matches.length === 0) {
+        wrapper.style.display = 'none';
+        return;
+      }
+
+      wrapper.style.display = 'block';
+
+      matches.forEach(d => {
+        const donorId = d.id ?? d.ID ?? null;
+        const name = d.fullName || d.full_name || d.name || 'Unknown';
+        const phone = d.phone || d.phoneNumber || d.phone_number || '';
+        const bg = d.bloodGroup || d.blood_group || '';
+
+        const entry = document.createElement('div');
+        entry.className = 'donor-entry card mb-3 p-3';
+        if (donorId !== null) entry.setAttribute('data-donor-id', donorId);
+        // prefer explicit requestId passed in; otherwise, if lastSavedRequestId exists use that
+        const rid = requestId || lastSavedRequestId || '';
+        if (rid) entry.setAttribute('data-request-id', rid);
+
+        entry.innerHTML = `
+          <div class="d-flex justify-content-between align-items-start">
+            <div>
+              <h5 class="mb-1">${escapeHtml(name)}</h5>
+              <div class="small">Blood Group: ${escapeHtml(bg)} — Phone: ${escapeHtml(phone)}</div>
+            </div>
+            <div class="btn-group-vertical ms-3">
+              <button class="btn btn-sm btn-primary mb-1 btn-call" type="button">Call Donor</button>
+              <button class="btn btn-sm btn-secondary btn-notify" type="button">Notify (SMS)</button>
+            </div>
+          </div>
+        `;
+
+        list.appendChild(entry);
+      });
+
+      // now attach listeners
+      attachDonorListeners();
+    }
+
+    /* Form submit handler + flow */
+    document.addEventListener('DOMContentLoaded', () => {
+      const form = document.getElementById('requestForm');
+      if (!form) {
+        console.error('Form not found');
+        return;
+      }
+
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        console.log('Form submit fired');
+
+        const payload = {
+          patientName: document.getElementById('patientName').value.trim(),
+          hospitalName: document.getElementById('hospitalName').value.trim(),
+          hospitalAddress: document.getElementById('hospitalAddress').value.trim(),
+          contactNumber: document.getElementById('contactNumber').value.trim(),
+          bloodGroup: document.getElementById('bloodGroup').value,
+          urgency: document.getElementById('urgencyLevel').value
+        };
+
+        console.log('Payload:', payload);
+
+        try {
+          const resp = await fetch('/api/requests', {
+            method: 'POST',
+            headers: {'Content-Type':'application/json'},
+            body: JSON.stringify(payload)
+          });
+
+          console.log('Response status:', resp.status);
+          if (!resp.ok) {
+            const txt = await resp.text().catch(()=>null);
+            alert('Server error: ' + (txt || resp.status));
+            return;
+          }
+
+          const body = await resp.json();
+          console.log('Request response body:', body);
+          try {
+    const allReqResp = await fetch('/api/requests');
+    const allReq = await allReqResp.json();
+    if (Array.isArray(allReq) && allReq.length > 0) {
+        const lastReq = allReq[allReq.length - 1];
+        lastSavedRequestId = lastReq.id;
+        console.log("Extracted latest requestId:", lastSavedRequestId);
+    }
+} catch (e) {
+    console.error("Cannot fetch latest request ID", e);
+}
+
+          // If backend returned an object with id, save it
+          if (body && body.id) {
+            lastSavedRequestId = body.id;
+            console.log('Saved request id set to', lastSavedRequestId);
+          }
+
+          // Fetch matches using saved id if present
+          const idToUse = (body && body.id) || lastSavedRequestId;
+          if (idToUse) {
+            try {
+              const matchResp = await fetch(`/api/requests/${idToUse}/matches`);
+              if (!matchResp.ok) {
+                const t = await matchResp.text().catch(()=>matchResp.status);
+                console.warn('Failed to fetch matches', t);
+                renderMatches([], idToUse);
+                return;
+              }
+              const matches = await matchResp.json();
+              console.log('Matches fetched:', matches);
+              renderMatches(matches, idToUse);
+            } catch (err) {
+              console.error('Error fetching matches', err);
+              renderMatches([], idToUse);
+            }
+          } else if (Array.isArray(body)) {
+            // Some backends may return matches array directly
+            renderMatches(body, null);
+          } else {
+            // nothing to show
+            renderMatches([], null);
+          }
+
+        } catch (err) {
+          console.error('Submit error', err);
+          alert('Submit error: ' + (err.message || err));
+        }
+      });
+    });
+</script>
+</body>
+</html>
